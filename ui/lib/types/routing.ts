@@ -12,6 +12,7 @@ export interface RoutingFallbackObject {
 	provider?: string;
 	model?: string;
 	key_id?: string;
+	on_claude_code_subscription_exhausted?: boolean;
 }
 
 export type RoutingFallbackWire = string | RoutingFallbackObject;
@@ -21,6 +22,7 @@ export interface RoutingFallbackFormData {
 	provider: string;
 	model: string;
 	key_id: string;
+	on_claude_code_subscription_exhausted?: boolean;
 }
 
 export interface RoutingTarget {

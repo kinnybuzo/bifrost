@@ -708,6 +708,18 @@ test.describe('Routers', () => {
     })
   })
 
+  test('should preserve a subscription-only API fallback when editing the cutoff', async ({ page }) => {
+    const router = routers.find((candidate) => candidate.id === 'eu-azure') as MockRouter & { targets: Record<string, unknown>[] }
+    const fallback = { provider: 'openai', model: 'gpt-4o', key_id: 'openai-key', on_claude_code_subscription_exhausted: true }
+    // A target with no provider or model keeps the caller's original route.
+    router.targets = [{ weight: 1, fallbacks: [fallback] }]
+    const sheet = await openRouterSheet(page, 'eu-azure')
+    await sheet.getByTestId('conditional-router-ttft-input').fill('2000')
+    await page.getByTestId('model-router-sheet-save-button').click()
+    await expect.poll(() => targetBodies.length).toBe(1)
+    expect(targetBodies[0].targets).toEqual([{ weight: 1, ttft_timeout_ms: 2000, fallbacks: [fallback] }])
+  })
+
   test('should send only the switch when a conditional router is turned off in its sheet', async ({ page }) => {
     const sheet = await openRouterSheet(page, 'eu-azure')
     await sheet.getByTestId('model-router-sheet-enabled-switch').click()
