@@ -6106,6 +6106,9 @@ func (bifrost *Bifrost) shouldTryFallbacks(ctx *schemas.BifrostContext, req *sch
 		bifrost.logger.Debug("no fallbacks configured, we should not try fallbacks")
 		return false
 	}
+	if ctx != nil && GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription) {
+		return canFallbackFromClaudeCodeSubscription(ctx, req, primaryErr)
+	}
 
 	if fallbacks[0].Inferred && !isNoKeySupportsModel(primaryErr) && ClassifyFailure(primaryErr) == schemas.FailureClassCallerFault {
 		bifrost.logger.Debug("primary refused the request itself, not trying %d inferred fallbacks", len(fallbacks))
@@ -6119,6 +6122,56 @@ func (bifrost *Bifrost) shouldTryFallbacks(ctx *schemas.BifrostContext, req *sch
 	return true
 }
 
+// canFallbackFromClaudeCodeSubscription admits only a provider-confirmed quota
+// rejection, with a resolved virtual key for the billed attempts. The native
+// provider sets the signal from an HTTP failure, never from a committed stream.
+func canFallbackFromClaudeCodeSubscription(ctx *schemas.BifrostContext, req *schemas.BifrostRequest, err *schemas.BifrostError) bool {
+	if !err.ClaudeCodeSubscriptionExhausted || err.IsBifrostError || err.ExtraFields.Provider != schemas.Anthropic ||
+		!GetBoolFromContext(ctx, schemas.BifrostContextKeySkipKeySelection) ||
+		GetBoolFromContext(ctx, schemas.BifrostContextKeyLargePayloadMode) ||
+		GetBoolFromContext(ctx, schemas.BifrostContextKeyPassthroughExtraParams) {
+		return false
+	}
+	// A continuation or safety review must stay on its original route. In
+	// particular, a fallback provider might be unable to carry Anthropic safeguards.
+	r := req.ResponsesRequest
+	if r == nil || r.GatewaySafeguardReview {
+		return false
+	}
+	if p := r.Params; p != nil {
+		if p.PreviousResponseID != nil || p.ExtraParams["safeguards"] != nil || p.ExtraParams["fallback_credit_token"] != nil || p.ExtraParams["container"] != nil {
+			return false
+		}
+		for _, tool := range p.Tools {
+			if mcp := tool.ResponsesToolMCP; mcp != nil && (mcp.Authorization != nil || mcp.Headers != nil) {
+				return false
+			}
+		}
+	}
+	grant := ctx.Grant()
+	if grant == nil || grant.Access() == nil {
+		return false
+	}
+	identity := grant.Identity()
+	return identity != nil && identity.VirtualKey() != nil
+}
+
+// resolveClaudeCodeSubscriptionRoute keeps the primary on the native route and
+// admits only paid routes expressly configured by an operator. Session affinity
+// could otherwise promote a previously successful paid fallback to the primary.
+func resolveClaudeCodeSubscriptionRoute(ctx *schemas.BifrostContext, req *schemas.BifrostRequest, requested schemas.Route) {
+	_, _, fallbacks := req.GetRequestFields()
+	req.SetProvider(schemas.Anthropic)
+	req.SetModel(requested.Model)
+	req.SetFallbacks(slices.DeleteFunc(slices.Clone(fallbacks), func(fallback schemas.Fallback) bool {
+		return !fallback.OnClaudeCodeSubscriptionExhausted || strings.TrimSpace(fallback.KeyID) == ""
+	}))
+	ctx.ClearValue(schemas.BifrostContextKeyDirectKey)
+	ctx.ClearValue(schemas.BifrostContextKeyAPIKeyID)
+	ctx.ClearValue(schemas.BifrostContextKeyAPIKeyName)
+	ctx.ClearValue(schemas.BifrostContextKeyStreamFirstTokenTimeout)
+}
+
 // isNoKeySupportsModel reports whether the error is the key pool's refusal for a model none of
 // the provider's keys can serve.
 func isNoKeySupportsModel(err *schemas.BifrostError) bool {
@@ -6129,9 +6182,12 @@ func isNoKeySupportsModel(err *schemas.BifrostError) bool {
 // Returns the fallback request or nil if this fallback should be skipped
 func (bifrost *Bifrost) prepareFallbackRequest(req *schemas.BifrostRequest, fallback schemas.Fallback) *schemas.BifrostRequest {
 	// Check if we have config for this fallback provider
-	_, err := bifrost.account.GetConfigForProvider(fallback.Provider)
+	config, err := bifrost.account.GetConfigForProvider(fallback.Provider)
 	if err != nil {
 		bifrost.logger.Warn("config not found for provider %s, skipping fallback: %v", fallback.Provider, err)
+		return nil
+	}
+	if fallback.OnClaudeCodeSubscriptionExhausted && (config == nil || !providerRequiresKey(config.CustomProviderConfig)) {
 		return nil
 	}
 
@@ -6156,6 +6212,15 @@ func (bifrost *Bifrost) prepareFallbackRequest(req *schemas.BifrostRequest, fall
 		tmp := *req.ResponsesRequest
 		tmp.Provider = fallback.Provider
 		tmp.Model = fallback.Model
+		if fallback.OnClaudeCodeSubscriptionExhausted {
+			tmp.RawRequestBody = nil
+			if tmp.Params != nil {
+				params := *tmp.Params
+				params.User = nil
+				params.PromptCacheKey = nil
+				tmp.Params = &params
+			}
+		}
 		fallbackReq.ResponsesRequest = &tmp
 	}
 
@@ -6266,6 +6331,12 @@ func (bifrost *Bifrost) shouldContinueWithFallbacks(fallback schemas.Fallback, f
 	// Check if it was a short-circuit error that doesn't allow fallbacks
 	if fallbackErr.AllowFallbacks != nil && !*fallbackErr.AllowFallbacks {
 		return false
+	}
+	if fallback.OnClaudeCodeSubscriptionExhausted && fallbackErr.StatusCode != nil && !isNoKeySupportsModel(fallbackErr) {
+		status := *fallbackErr.StatusCode
+		if status >= http.StatusBadRequest && status < http.StatusInternalServerError && status != http.StatusTooManyRequests {
+			return false
+		}
 	}
 
 	bifrost.logger.Debug("Fallback provider %s failed: %s", fallback.Provider, fallbackErr.GetErrorString())
@@ -6444,7 +6515,11 @@ func (bifrost *Bifrost) handleRequest(ctx *schemas.BifrostContext, req *schemas.
 	preReqPipeline.RunPreRequestHooks(ctx, req)
 	bifrost.releasePluginPipeline(preReqPipeline)
 	// The session has the last word on the chain the hooks produced.
-	bifrost.resolveSessionRoute(ctx, requested, req)
+	if GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription) {
+		resolveClaudeCodeSubscriptionRoute(ctx, req, requested)
+	} else {
+		bifrost.resolveSessionRoute(ctx, requested, req)
+	}
 	bifrost.endCoreSpan(setupSpan)
 	// "miscellaneous" phase: pre-dispatch glue (field re-read + validation) on no other
 	// span. Closed before tryRequest so pipeline-pre stays a separate bucket.
@@ -6718,7 +6793,11 @@ func (bifrost *Bifrost) handleStreamRequest(ctx *schemas.BifrostContext, req *sc
 	preReqPipeline.RunPreRequestHooks(ctx, req)
 	bifrost.releasePluginPipeline(preReqPipeline)
 	// The session has the last word on the chain the hooks produced.
-	bifrost.resolveSessionRoute(ctx, requested, req)
+	if GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription) {
+		resolveClaudeCodeSubscriptionRoute(ctx, req, requested)
+	} else {
+		bifrost.resolveSessionRoute(ctx, requested, req)
+	}
 	// "miscellaneous" phase: pre-dispatch glue (field re-read + validation) on no other
 	// span. Mirrors handleRequest so streaming classifies this cost too.
 	preDispatchSpan := bifrost.startCoreSpan(ctx, "miscellaneous")
@@ -8252,7 +8331,8 @@ func executeRequestWithRetries[T any](
 		// the same-key retry it has always earned.
 		shouldRetry := class == schemas.FailureClassTransient || isPerKeyFailure
 		if keyProvider == nil {
-			shouldRetry = retriesWithoutRotation(bifrostError, class)
+			shouldRetry = retriesWithoutRotation(bifrostError, class) &&
+				!(bifrostError.ClaudeCodeSubscriptionExhausted && GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription))
 		}
 
 		errMessage := bifrostError.GetErrorString()
@@ -12576,6 +12656,9 @@ func (bifrost *Bifrost) selectKeyFromProviderForModelWithPool(ctx *schemas.Bifro
 			if keyID = strings.TrimSpace(keyID); keyID != "" {
 				for _, key := range supportedKeys {
 					if key.ID == keyID {
+						if GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription) && strings.HasPrefix(strings.TrimSpace(key.Value.GetValue()), "sk-ant-oat") {
+							return nil, false, fmt.Errorf("provider key %q is a static OAuth token and cannot serve a paid Claude Code fallback", keyID)
+						}
 						return []schemas.Key{key}, false, nil
 					}
 				}

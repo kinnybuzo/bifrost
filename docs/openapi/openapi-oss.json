@@ -127104,6 +127104,31 @@
                         "null"
                       ],
                       "description": "UUID of the API key to pin for this fallback (omit for load-balanced key selection). A fallback whose pinned key is missing from the provider's pool is skipped."
+                    },
+                    "on_claude_code_subscription_exhausted": {
+                      "type": "boolean",
+                      "description": "Only try this paid fallback after Anthropic reports that the caller's Claude Code subscription usage window is exhausted. Requires a conditional model router and a pinned provider key."
+                    }
+                  },
+                  "if": {
+                    "required": [
+                      "on_claude_code_subscription_exhausted"
+                    ],
+                    "properties": {
+                      "on_claude_code_subscription_exhausted": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "key_id"
+                    ],
+                    "properties": {
+                      "key_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     }
                   },
                   "additionalProperties": false

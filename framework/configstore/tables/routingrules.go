@@ -100,7 +100,8 @@ func (r *TableRoutingRule) AfterFind(tx *gorm.DB) error {
 type RoutingFallback struct {
 	schemas.Fallback // provider, model and key_id; the same fields core routes on
 
-	ProviderKeyName *string `json:"provider_key_name,omitempty"` // config-only alias; resolved to key_id during load
+	ProviderKeyName                   *string `json:"provider_key_name,omitempty"` // config-only alias; resolved to key_id during load
+	OnClaudeCodeSubscriptionExhausted bool    `json:"on_claude_code_subscription_exhausted,omitempty"`
 
 	raw string // verbatim legacy string, replayed by MarshalJSON so unpinned entries round-trip byte-identically
 }
@@ -123,7 +124,7 @@ func (f RoutingFallback) String() string {
 
 // MarshalJSON emits the legacy string unless a key is pinned, so unpinned rules keep their config hash.
 func (f RoutingFallback) MarshalJSON() ([]byte, error) {
-	if !f.IsKeyPinned() {
+	if !f.IsKeyPinned() && !f.OnClaudeCodeSubscriptionExhausted {
 		return sonic.Marshal(f.String())
 	}
 	type alias RoutingFallback

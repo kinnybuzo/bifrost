@@ -138,6 +138,9 @@ func createAnthropicMessagesRouteConfig(pathPrefix string, logger schemas.Logger
 			RequestConverter: func(ctx *schemas.BifrostContext, req interface{}) (*schemas.BifrostRequest, error) {
 				if anthropicReq, ok := req.(*anthropic.AnthropicMessageRequest); ok {
 					bifrostReq := anthropicReq.ToBifrostResponsesRequest(ctx)
+					if bifrost.GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription) {
+						bifrostReq.Provider = schemas.Anthropic
+					}
 					normalizeBifrostInputContentBlocks(bifrostReq)
 					// Input is still owned here. Strip once before hooks/fallbacks
 					// share it, avoiding a conversation-slice copy per GPT attempt.
@@ -253,7 +256,15 @@ func createAnthropicMessagesRouteConfig(pathPrefix string, logger schemas.Logger
 				// next stream to sweep it.
 				Cleanup: anthropic.ReleaseStreamPromptUsage,
 			},
-			PreCallback:  checkAnthropicPassthrough,
+			PreCallback: func(ctx *fasthttp.RequestCtx, bifrostCtx *schemas.BifrostContext, req interface{}) error {
+				if err := checkAnthropicPassthrough(ctx, bifrostCtx, req); err != nil {
+					return err
+				}
+				if path == "/v1/messages" && bifrost.GetBoolFromContext(bifrostCtx, schemas.BifrostContextKeySkipKeySelection) {
+					bifrostCtx.SetValue(schemas.BifrostContextKeyClaudeCodeSubscription, true)
+				}
+				return nil
+			},
 			ShortCircuit: anthropicRefuseThreadContinue,
 		})
 	}

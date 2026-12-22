@@ -269,6 +269,26 @@ const server = http.createServer((req, res) => {
 		const model = typeof parsed.model === "string" ? parsed.model : "";
 		hits[model] = (hits[model] || 0) + 1;
 		if (path === "/v1/messages") {
+			if (model.startsWith("upstream-claude~subscription-limit-")) {
+				if (req.headers.authorization === "Bearer sk-ant-oat01-fixture" && !req.headers["x-api-key"]) {
+					const headers = model.endsWith("-window") ? {
+						"anthropic-ratelimit-unified-status": "rejected",
+						"anthropic-ratelimit-unified-reset": String(Math.floor(Date.now() / 1000) + 600),
+						"anthropic-ratelimit-unified-representative-claim": "five_hour",
+					} : {};
+					return send(429, headers, JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Rate limit exceeded" } }));
+				}
+				if (req.headers.authorization || req.headers["x-api-key"] !== "test-key" || req.headers["anthropic-beta"]?.includes("oauth-")) {
+					return send(401, {}, errorBody("Expected only the configured API credential", "authentication_error", "invalid_api_key"));
+				}
+				if (model.endsWith("-unavailable")) {
+					return send(503, {}, JSON.stringify({ type: "error", error: { type: "api_error", message: "Service unavailable" } }));
+				}
+				return send(200, {}, JSON.stringify({
+					id: "msg_fixture", type: "message", role: "assistant", model, content: [{ type: "text", text: "hello" }],
+					stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 },
+				}));
+			}
 			if (req.headers["x-api-key"] !== "test-key") {
 				return send(401, {}, errorBody("Incorrect API key provided", "authentication_error", "invalid_api_key"));
 			}

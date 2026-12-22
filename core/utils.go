@@ -457,6 +457,19 @@ func layerFallbackIdentity(ctx *schemas.BifrostContext, info *schemas.RoutingInf
 
 // clearCtxForFallback clears the ctx values which are not applicable for fallback requests.
 func clearCtxForFallback(ctx *schemas.BifrostContext) {
+	if GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription) {
+		// The subscription request's native transport belongs to the primary.
+		// The paid route must rebuild the request and resolve credentials as usual.
+		ctx.ClearValue(schemas.BifrostContextKeySkipKeySelection)
+		ctx.ClearValue(schemas.BifrostContextKeyPassthroughHeaders)
+		ctx.ClearValue(schemas.BifrostContextKeyExtraHeaders)
+		ctx.ClearValue(schemas.BifrostContextKeyURLPath)
+		ctx.ClearValue(schemas.BifrostContextKeyRawRequestBodyTextRewriter)
+		ctx.ClearValue(schemas.BifrostContextKeyPassthroughOverridesPresent)
+		ctx.ClearValue(schemas.BifrostContextKeySendBackRawResponse)
+		ctx.ClearValue(schemas.BifrostContextKeyAnthropicNativeRequestSurface)
+		ctx.SetValue(schemas.BifrostContextKeyUseRawRequestBody, false)
+	}
 	ctx.ClearValue(schemas.BifrostContextKeyAPIKeyID)
 	ctx.ClearValue(schemas.BifrostContextKeyAPIKeyName)
 	ctx.ClearValue(schemas.BifrostContextKeyDirectKey)
@@ -573,6 +586,7 @@ func ClearContextForInternalRequest(ctx *schemas.BifrostContext) {
 	ctx.ClearValue(schemas.BifrostContextKeyAPIKeyName)
 	ctx.ClearValue(schemas.BifrostContextKeyDirectKey)
 	ctx.ClearValue(schemas.BifrostContextKeySkipKeySelection)
+	ctx.ClearValue(schemas.BifrostContextKeyClaudeCodeSubscription)
 	ctx.ClearValue(schemas.BifrostContextKeyLoadBalancerAttempt)
 	// Body transport.
 	ctx.ClearValue(schemas.BifrostContextKeyUseRawRequestBody)

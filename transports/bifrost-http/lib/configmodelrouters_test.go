@@ -758,6 +758,29 @@ func TestModelRouterConfigFallbackKeyNames(t *testing.T) {
 	requireModelRouterAbsent(t, store, "billing")
 }
 
+func TestClaudeCodeSubscriptionFallbackConfigRoundTrip(t *testing.T) {
+	initTestLogger()
+	store := createTestSQLiteConfigStore(t, t.TempDir())
+	ctx := t.Context()
+	require.NoError(t, addProviderWithKeys(ctx, store, schemas.Anthropic, configstore.ProviderConfig{}, []schemas.Key{{
+		ID: "company-key", Name: "Company Anthropic API", Value: *schemas.NewSecretVar("sk-api-test"), Models: schemas.WhiteList{"*"}, Weight: 1,
+	}}))
+	boot := func(fallback string) {
+		bootFromJSON(t, store, `{"model_routers":[{"id":"subscription-fallback","name":"Subscription fallback","mode":"conditional","targets":[{"provider":"anthropic","weight":1,"fallbacks":[`+fallback+`]}],"routing":{"scope":"global","priority":0}}]}`)
+	}
+	boot(`{"provider":"anthropic","on_claude_code_subscription_exhausted":true}`)
+	requireModelRouterAbsent(t, store, "subscription-fallback")
+	boot(`{"provider":"anthropic","provider_key_name":"Company Anthropic API","on_claude_code_subscription_exhausted":true}`)
+	router, err := store.GetModelRouter(ctx, "subscription-fallback")
+	require.NoError(t, err)
+	require.Len(t, router.Targets, 1)
+	require.Len(t, router.Targets[0].ParsedFallbacks, 1)
+	fallback := router.Targets[0].ParsedFallbacks[0]
+	require.True(t, fallback.OnClaudeCodeSubscriptionExhausted)
+	require.Equal(t, "company-key", fallback.KeyID)
+	require.Nil(t, fallback.ProviderKeyName)
+}
+
 // TestModelRouterConfigTargetKeyNames pins that a target's own
 // provider_key_name is resolved to its key_id at load, as a routing rule
 // target's is, and only the key_id is stored; that a changed key name is a

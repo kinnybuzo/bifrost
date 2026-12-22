@@ -219,3 +219,4 @@ All new migrations add tables, nullable columns or indexes and never rewrite exi
 - [#9846](https://github.com/maximhq/bifrost/issues/9846) - [Feature]: Add option to show stop reason as a column.
 - [#10026](https://github.com/maximhq/bifrost/issues/10026) - [Bug]: prompt_cache auto_inject checks r.Model, not the canonical model
 - [#10132](https://github.com/maximhq/bifrost/issues/10132) - [Bug]: Updating the budget of a config.json virtual key fails with "invalid reset duration format: "
+- feat: the native Claude Code Messages route starts with the caller's subscription credential and supports operator-configured paid fallback after subscription exhaustion.

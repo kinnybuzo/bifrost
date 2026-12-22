@@ -26,6 +26,7 @@ describe("routing fallback wire format", () => {
 		for (const wire of [
 			{ provider: "openai", model: "gpt-4o", key_id: "key-1" },
 			{ provider: "azure", key_id: "key-2" },
+			{ provider: "anthropic", key_id: "key-3", on_claude_code_subscription_exhausted: true },
 		]) {
 			expect(denormalizeFallback(normalizeFallback(wire))).toEqual(wire);
 		}
@@ -34,6 +35,11 @@ describe("routing fallback wire format", () => {
 	it("returns to valid legacy syntax when a provider-only fallback pin is cleared", () => {
 		const form = normalizeFallback({ provider: "azure", key_id: "key-1" });
 		expect(denormalizeFallback({ ...form, key_id: "" })).toBe("azure/");
+	});
+
+	it("keeps the subscription condition for validation if the key pin is cleared", () => {
+		const wire = { provider: "anthropic", model: "claude-sonnet-4-6", key_id: "paid", on_claude_code_subscription_exhausted: true };
+		expect(denormalizeFallback({ ...normalizeFallback(wire), key_id: "" })).toEqual({ ...wire, key_id: "" });
 	});
 });
 

@@ -15,6 +15,7 @@ export function normalizeFallback(fallback: RoutingFallbackWire): RoutingFallbac
 			provider: fallback.provider ?? "",
 			model: fallback.model ?? "",
 			key_id: fallback.key_id ?? "",
+			...(fallback.on_claude_code_subscription_exhausted && { on_claude_code_subscription_exhausted: true }),
 		};
 	}
 	const separator = fallback.indexOf("/");
@@ -33,6 +34,11 @@ export function denormalizeFallback(fallback: Partial<RoutingFallbackFormData>):
 	const provider = (fallback.provider ?? "").trim();
 	const model = (fallback.model ?? "").trim();
 	const keyId = (fallback.key_id ?? "").trim();
+	// Preserve the billing condition on edits. Clearing the required pin must
+	// fail validation instead of turning this into an ordinary fallback.
+	if (fallback.on_claude_code_subscription_exhausted) {
+		return { provider, ...(model && { model }), key_id: keyId, on_claude_code_subscription_exhausted: true };
+	}
 	if (keyId) {
 		return model ? { provider, model, key_id: keyId } : { provider, key_id: keyId };
 	}

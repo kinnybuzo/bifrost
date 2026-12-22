@@ -32,6 +32,7 @@ var reservedKeys = map[BifrostContextKey]struct{}{
 	BifrostContextKeyNumberOfRetries:         {},
 	BifrostContextKeyFallbackIndex:           {},
 	BifrostContextKeySkipKeySelection:        {},
+	BifrostContextKeyClaudeCodeSubscription:  {},
 	BifrostContextKeyPassthroughHeaders:      {},
 	BifrostContextKeySkipBudgetAndRateLimits: {},
 	BifrostContextKeySkipProviderCheck:       {},
