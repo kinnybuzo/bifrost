@@ -335,6 +335,7 @@ const (
 	BifrostContextKeyStreamAttemptAbort                  BifrostContextKey = "bifrost-stream-attempt-abort"            // *providerUtils.AttemptAbort (set by bifrost for one stream attempt with a first-token deadline - DO NOT SET THIS MANUALLY)
 	BifrostContextKeyStreamCommitWatch                   BifrostContextKey = "bifrost-stream-commit-watch"             // bool (set by bifrost when a held stream attempt produces its first output; consumed by the pause/resume gate - DO NOT SET THIS MANUALLY)
 	BifrostContextKeySkipKeySelection                    BifrostContextKey = "bifrost-skip-key-selection"              // bool (will pass an empty key to the provider)
+	BifrostContextKeyClaudeCodeSubscription              BifrostContextKey = "bifrost-claude-code-subscription"        // bool (native Messages ingress identified a Claude Code subscription request)
 	BifrostContextKeyExtraHeaders                        BifrostContextKey = "bifrost-extra-headers"                   // map[string][]string
 	BifrostContextKeyPassthroughHeaders                  BifrostContextKey = "bifrost-anthropic-passthrough-headers"   // map[string][]string (the caller's raw request headers, captured for Anthropic OAuth passthrough where their token is the upstream credential; ONLY the Anthropic provider may forward these — every other provider authenticates with its own configured credentials. Reserved: set by the transport, never by a plugin)
 	BifrostContextKeyURLPath                             BifrostContextKey = "bifrost-extra-url-path"                  // string
@@ -868,6 +869,8 @@ type Fallback struct {
 	Model    string        `json:"model"`
 	KeyID    string        `json:"key_id,omitempty"` // pins a provider key for this attempt; empty means normal key selection
 	Inferred bool          `json:"-"`                // added by Bifrost, not named by the caller or a routing config
+	// Only the operator's model router can mark an attempt for paid subscription fallback.
+	OnClaudeCodeSubscriptionExhausted bool `json:"-"`
 }
 
 // BifrostRequest is the request struct for all bifrost requests.
@@ -2439,14 +2442,16 @@ func (bs BifrostStreamChunk) MarshalJSON() ([]byte, error) {
 // - AllowFallbacks = &false: Bifrost will return this error immediately, no fallbacks
 // - AllowFallbacks = nil: Treated as true by default (fallbacks allowed for resilience)
 type BifrostError struct {
-	EventID        *string                 `json:"event_id,omitempty"`
-	Type           *string                 `json:"type,omitempty"`
-	IsBifrostError bool                    `json:"is_bifrost_error"`
-	StatusCode     *int                    `json:"status_code,omitempty"`
-	Error          *ErrorField             `json:"error"`
-	AllowFallbacks *bool                   `json:"-"` // Optional: Controls fallback behavior (nil = true by default)
-	StreamControl  *StreamControl          `json:"-"` // Optional: Controls stream behavior
-	ExtraFields    BifrostErrorExtraFields `json:"extra_fields"`
+	EventID        *string        `json:"event_id,omitempty"`
+	Type           *string        `json:"type,omitempty"`
+	IsBifrostError bool           `json:"is_bifrost_error"`
+	StatusCode     *int           `json:"status_code,omitempty"`
+	Error          *ErrorField    `json:"error"`
+	AllowFallbacks *bool          `json:"-"` // Optional: Controls fallback behavior (nil = true by default)
+	StreamControl  *StreamControl `json:"-"` // Optional: Controls stream behavior
+	// Set from Anthropic's HTTP response when it identifies a rejected subscription usage window.
+	ClaudeCodeSubscriptionExhausted bool                    `json:"-"`
+	ExtraFields                     BifrostErrorExtraFields `json:"extra_fields"`
 }
 
 // PopulateExtraFields sets RequestType, Provider, OriginalModelRequested, and ResolvedModelUsed on the

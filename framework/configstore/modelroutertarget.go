@@ -97,6 +97,9 @@ func ValidateModelRouterTargets(mode string, targets []tables.TableModelRouterTa
 			if p := strings.TrimSpace(string(fb.Resolved().Provider)); p == "" || !schemas.IsKnownProvider(p) {
 				return fmt.Errorf("targets[%d].fallbacks[%d] %q must use a known provider prefix", i, j, fb.String())
 			}
+			if fb.OnClaudeCodeSubscriptionExhausted && (!conditional || !fb.IsKeyPinned()) {
+				return fmt.Errorf("targets[%d].fallbacks[%d]: on_claude_code_subscription_exhausted requires a conditional router and a pinned provider key", i, j)
+			}
 		}
 		identity := t.Tier + "|" + strings.ToLower(provider) + "|" + strings.ToLower(model) + "|" + keyID
 		if _, dup := seen[identity]; dup {

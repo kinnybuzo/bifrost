@@ -2,6 +2,7 @@ package routing
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -262,6 +263,10 @@ func (p *RoutingPlugin) visitModelRouter(
 		name = router.ID
 	}
 	conditional := isConditionalRouter(router)
+	subscription := bifrost.GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription)
+	if subscription && !conditional {
+		return nil, routerPassed
+	}
 
 	tier := ""
 	if !conditional {
@@ -283,6 +288,11 @@ func (p *RoutingPlugin) visitModelRouter(
 	}
 
 	choice := newRouterChoice(router, name, matched.Chain, target, provider, model)
+	if subscription && (choice.provider != provider || choice.model != model || !slices.ContainsFunc(target.ParsedFallbacks, func(fb configstoreTables.RoutingFallback) bool {
+		return fb.OnClaudeCodeSubscriptionExhausted
+	})) {
+		return nil, routerPassed
+	}
 	recordModelRouter(ctx, router.ID, name)
 	ctx.AppendRoutingEngineLog(schemas.RoutingEngineModelRouter, schemas.LogLevelInfo, matchedRouterLine(router, name, tier, choice))
 	return choice, routerApplied
@@ -446,7 +456,11 @@ func (p *RoutingPlugin) applyModelRouterChoice(
 		ctx.SetValue(schemas.BifrostContextKeyStreamFirstTokenTimeout, time.Duration(*ms)*time.Millisecond)
 	}
 	if len(target.ParsedFallbacks) > 0 {
-		req.SetFallbacks(resolveRouterFallbacks(ctx, schemas.RoutingEngineModelRouter, "Model router '"+choice.routerName+"'", target.ParsedFallbacks, model))
+		fallbacks := resolveRouterFallbacks(ctx, schemas.RoutingEngineModelRouter, "Model router '"+choice.routerName+"'", target.ParsedFallbacks, model)
+		if fallbacks == nil {
+			return false
+		}
+		req.SetFallbacks(fallbacks)
 		return true
 	}
 	return false
@@ -512,8 +526,15 @@ func (p *RoutingPlugin) routerChainMaxDepth() int {
 // "provider/" documents; one that names no provider is skipped and logged
 // under engine with the router's label.
 func resolveRouterFallbacks(ctx *schemas.BifrostContext, engine, label string, fallbacks []configstoreTables.RoutingFallback, model string) []schemas.Fallback {
-	resolved := make([]schemas.Fallback, 0, len(fallbacks))
+	subscription := bifrost.GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription)
+	var resolved []schemas.Fallback
 	for _, fb := range fallbacks {
+		if fb.OnClaudeCodeSubscriptionExhausted != subscription {
+			continue
+		}
+		if resolved == nil {
+			resolved = make([]schemas.Fallback, 0, len(fallbacks))
+		}
 		fallback := fb.Resolved()
 		fallback.Provider = schemas.ModelProvider(strings.TrimSpace(string(fallback.Provider)))
 		fallback.Model = strings.TrimSpace(fallback.Model)
@@ -525,6 +546,7 @@ func resolveRouterFallbacks(ctx *schemas.BifrostContext, engine, label string, f
 		if fallback.Model == "" {
 			fallback.Model = model
 		}
+		fallback.OnClaudeCodeSubscriptionExhausted = fb.OnClaudeCodeSubscriptionExhausted
 		resolved = append(resolved, fallback)
 	}
 	return resolved

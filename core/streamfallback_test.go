@@ -17,6 +17,7 @@ import (
 
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	schemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/stretchr/testify/require"
 )
 
 // Regression tests for https://github.com/maximhq/bifrost/issues/4788.
@@ -104,6 +105,165 @@ func newStreamTestClient(t *testing.T, account *MockAccount, plugins ...schemas.
 	}
 	t.Cleanup(client.Shutdown)
 	return client
+}
+
+type subscriptionTestGrant struct{ *stubGrant }
+
+var subscriptionTestAccess schemas.Access = &struct{ schemas.Access }{}
+
+func (*subscriptionTestGrant) Access() schemas.Access { return subscriptionTestAccess }
+
+func TestClaudeCodeSubscriptionFallback(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct {
+			name       string
+			status     int
+			claim      string
+			expired    bool
+			committed  bool
+			unverified bool
+			configured bool
+			paid       bool
+		}{
+			{name: "subscription quota", status: 429, claim: "5h", configured: true, paid: true},
+			{name: "temporary throttle", status: 429, configured: true},
+			{name: "overage", status: 429, claim: "overage", configured: true},
+			{name: "expired window", status: 429, claim: "5h", expired: true, configured: true},
+			{name: "credential denial", status: 401, claim: "5h", configured: true},
+			{name: "permission denial", status: 403, claim: "5h", configured: true},
+			{name: "missing verified gateway key", status: 429, claim: "5h", unverified: true, configured: true},
+			{name: "unconfigured paid route", status: 429, claim: "5h"},
+			{name: "quota error after stream output", status: 200, claim: "5h", committed: true, configured: true},
+		} {
+			if tc.committed && !stream {
+				continue
+			}
+			t.Run(fmt.Sprintf("stream=%v/%s", stream, tc.name), func(t *testing.T) {
+				const subscription = "Bearer sk-ant-oat-test-placeholder"
+				const apiKey = "company-key-placeholder"
+				const model = "claude-sonnet-4-6"
+				const billing = "x-anthropic-billing-header: cc_version=test;"
+				var subscriptionCalls, paidCalls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, _ := io.ReadAll(r.Body)
+					if r.Header.Get("Authorization") == subscription {
+						subscriptionCalls.Add(1)
+						if r.Header.Get("X-Api-Key") != "" || !strings.Contains(string(body), billing) {
+							t.Error("subscription request did not keep its own transport")
+						}
+						if tc.claim != "" {
+							reset := time.Now().Add(time.Hour).Unix()
+							if tc.expired {
+								reset = time.Now().Add(-time.Hour).Unix()
+							}
+							w.Header().Set("anthropic-ratelimit-unified-status", "rejected")
+							w.Header().Set("anthropic-ratelimit-unified-reset", fmt.Sprint(reset))
+							w.Header().Set("anthropic-ratelimit-unified-representative-claim", tc.claim)
+						}
+						if tc.committed {
+							sseHandler(
+								`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","usage":{"input_tokens":10,"output_tokens":1}}}`,
+								`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+								`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial output"}}`,
+								`{"type":"error","error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`,
+							)(w, r)
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.status)
+						fmt.Fprint(w, `{"type":"error","error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`)
+						return
+					}
+					paidCalls.Add(1)
+					if r.Header.Get("X-Api-Key") != apiKey || r.Header.Get("Authorization") != "" || r.Header.Get("X-Subscription-Only") != "" || r.URL.RawQuery != "" {
+						t.Error("paid request did not isolate subscription headers, key, and URL")
+					}
+					if strings.Contains(string(body), billing) || strings.Contains(string(body), "subscription-only") {
+						t.Error("paid request inherited subscription body metadata")
+					}
+					if stream {
+						anthropicMessagesHandler()(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hello"}],"model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`)
+				}))
+				defer upstream.Close()
+
+				account := NewMockAccount()
+				account.AddProviderWithBaseURL(schemas.Anthropic, 1, 1, upstream.URL)
+				account.configs[schemas.Anthropic].NetworkConfig.MaxRetries = 0
+				if tc.paid {
+					account.configs[schemas.Anthropic].NetworkConfig.MaxRetries = 2
+				}
+				account.configs[schemas.Anthropic].NetworkConfig.ExtraHeaders = map[string]schemas.SecretVar{"x-api-key": *schemas.NewSecretVar("global-key-placeholder")}
+				account.SetKeysForProvider(schemas.Anthropic, []schemas.Key{{
+					ID: "company-key", Value: *schemas.NewSecretVar(apiKey), Models: schemas.WhiteList{"*"}, Weight: 1,
+				}})
+				client := newStreamTestClient(t, account)
+				ctx := schemas.NewBifrostContext(t.Context(), time.Now().Add(5*time.Second))
+				ctx.SetValue(schemas.BifrostContextKeyClaudeCodeSubscription, true)
+				ctx.SetValue(schemas.BifrostContextKeySkipKeySelection, true)
+				ctx.SetValue(schemas.BifrostContextKeyUserAgent, "claude-cli/2.0")
+				ctx.SetValue(schemas.BifrostContextKeyURLPath, "/v1/messages?beta=true")
+				ctx.SetValue(schemas.BifrostContextKeyUseRawRequestBody, true)
+				ctx.SetValue(schemas.BifrostContextKeyPassthroughHeaders, map[string][]string{
+					"authorization": {subscription}, "x-subscription-only": {"1"},
+				})
+				if !tc.unverified {
+					ctx.SetGrant(&subscriptionTestGrant{&stubGrant{identity: &stubIdentity{virtualKeyID: "developer-vk"}}})
+				}
+				req := &schemas.BifrostResponsesRequest{
+					Provider: schemas.Anthropic,
+					Model:    model,
+					Input: []schemas.ResponsesMessage{
+						{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleSystem), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr(billing)}},
+						{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hello")}},
+					},
+					Params:         &schemas.ResponsesParameters{MaxOutputTokens: schemas.Ptr(64), User: schemas.Ptr("subscription-only")},
+					RawRequestBody: []byte(`{"model":"` + model + `","max_tokens":64,"system":"` + billing + `","messages":[{"role":"user","content":"hello"}]}`),
+					Fallbacks:      []schemas.Fallback{{Provider: schemas.Anthropic, Model: model, KeyID: "company-key", OnClaudeCodeSubscriptionExhausted: tc.configured}},
+				}
+				req.ExtractAnthropicBillingHeader()
+				var requestErr *schemas.BifrostError
+				if stream {
+					chunks, err := client.ResponsesStreamRequest(ctx, req)
+					requestErr = err
+					if chunks != nil {
+						for chunk := range chunks {
+							if chunk.BifrostError != nil {
+								requestErr = chunk.BifrostError
+							}
+						}
+					}
+				} else {
+					_, requestErr = client.ResponsesRequest(ctx, req)
+				}
+				require.EqualValues(t, 1, subscriptionCalls.Load())
+				if tc.paid {
+					require.Nil(t, requestErr)
+					require.EqualValues(t, 1, paidCalls.Load())
+				} else {
+					require.NotNil(t, requestErr)
+					require.EqualValues(t, 0, paidCalls.Load())
+				}
+			})
+		}
+	}
+}
+
+func BenchmarkClaudeCodeSubscriptionFallbackGate(b *testing.B) {
+	ctx := schemas.NewBifrostContext(b.Context(), schemas.NoDeadline)
+	ctx.SetValue(schemas.BifrostContextKeySkipKeySelection, true)
+	ctx.SetGrant(&subscriptionTestGrant{&stubGrant{identity: &settledVirtualKeyIdentity{key: &schemas.EntityRef{ID: "developer-vk"}}}})
+	req := &schemas.BifrostRequest{ResponsesRequest: &schemas.BifrostResponsesRequest{}}
+	err := &schemas.BifrostError{ClaudeCodeSubscriptionExhausted: true, ExtraFields: schemas.BifrostErrorExtraFields{Provider: schemas.Anthropic}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !canFallbackFromClaudeCodeSubscription(ctx, req, err) {
+			b.Fatal("subscription quota rejected")
+		}
+	}
 }
 
 func TestAzureSpeechErrorAfterPreamble(t *testing.T) {

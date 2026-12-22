@@ -19,6 +19,53 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
+func TestClaudeCodeSubscriptionMessagesRoute(t *testing.T) {
+	routes := createAnthropicMessagesRouteConfig("/anthropic", nil)
+	for _, tc := range []struct {
+		name         string
+		model        string
+		oauth        bool
+		otherClient  bool
+		wildcard     bool
+		subscription bool
+		provider     schemas.ModelProvider
+	}{
+		{name: "bare model", model: "claude-sonnet-4-6", oauth: true, subscription: true, provider: schemas.Anthropic},
+		{name: "prefixed model", model: "anthropic/claude-sonnet-4-6", oauth: true, subscription: true, provider: schemas.Anthropic},
+		{name: "explicit API provider", model: "vertex/claude-sonnet-4-6", oauth: true, provider: schemas.Vertex},
+		{name: "Claude Code with API key", model: "claude-sonnet-4-6"},
+		{name: "bearer on a different client", model: "claude-sonnet-4-6", oauth: true, otherClient: true},
+		{name: "wildcard endpoint", model: "claude-sonnet-4-6", oauth: true, wildcard: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reqCtx := &fasthttp.RequestCtx{}
+			reqCtx.Request.Header.SetMethod(fasthttp.MethodPost)
+			reqCtx.Request.Header.Set("User-Agent", "claude-cli/2.0")
+			if tc.otherClient {
+				reqCtx.Request.Header.Set("User-Agent", "anthropic-sdk/1.0")
+			}
+			route := routes[0]
+			reqCtx.Request.SetRequestURI("/anthropic/v1/messages")
+			if tc.wildcard {
+				route = routes[1]
+				reqCtx.Request.SetRequestURI("/anthropic/v1/messages/extension")
+			}
+			if tc.oauth {
+				reqCtx.Request.Header.Set("Authorization", "Bearer sk-ant-oat-test-placeholder")
+			} else {
+				reqCtx.Request.Header.Set("X-Api-Key", "api-key-placeholder")
+			}
+			ctx := schemas.NewBifrostContext(t.Context(), schemas.NoDeadline)
+			request := &anthropic.AnthropicMessageRequest{Model: tc.model}
+			require.NoError(t, route.PreCallback(reqCtx, ctx, request))
+			require.Equal(t, tc.subscription, bifrost.GetBoolFromContext(ctx, schemas.BifrostContextKeyClaudeCodeSubscription))
+			converted, err := route.RequestConverter(ctx, request)
+			require.NoError(t, err)
+			require.Equal(t, tc.provider, converted.ResponsesRequest.Provider)
+		})
+	}
+}
+
 func TestDocumentCitationsAnthropicRouteRoundTrip(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)

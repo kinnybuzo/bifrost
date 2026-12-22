@@ -7343,6 +7343,10 @@
               "type": "string",
               "minLength": 1,
               "description": "Optional provider key ID to pin for this fallback. Not together with provider_key_name."
+            },
+            "on_claude_code_subscription_exhausted": {
+              "type": "boolean",
+              "description": "Only try this fallback after Anthropic reports an exhausted Claude Code subscription. Requires a conditional router and a provider key pin."
             }
           },
           "required": [
@@ -7353,6 +7357,13 @@
               "key_id",
               "provider_key_name"
             ]
+          },
+          "if": {
+            "required": ["on_claude_code_subscription_exhausted"],
+            "properties": { "on_claude_code_subscription_exhausted": { "const": true } }
+          },
+          "then": {
+            "anyOf": [{ "required": ["key_id"] }, { "required": ["provider_key_name"] }]
           },
           "additionalProperties": false
         }

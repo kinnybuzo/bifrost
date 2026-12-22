@@ -2,6 +2,8 @@ package anthropic
 
 import (
 	"fmt"
+	"strconv"
+	"time"
 
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	schemas "github.com/maximhq/bifrost/core/schemas"
@@ -230,8 +232,26 @@ func ParseAnthropicError(resp *fasthttp.Response) *schemas.BifrostError {
 		bifrostErr.Error.Type = &errorResp.Error.Type
 		bifrostErr.Error.Message = errorResp.Error.Message
 		bifrostErr.Error.Code = upstreamErrorCode(bifrostErr.ExtraFields.RawResponse)
+		if resp.StatusCode() == fasthttp.StatusTooManyRequests && errorResp.Error.Type == "rate_limit_error" {
+			bifrostErr.ClaudeCodeSubscriptionExhausted = rejectedSubscriptionWindow(&resp.Header)
+		}
 	}
 	return bifrostErr
+}
+
+// A plain 429 can be temporary capacity. Require an explicit rejection, a known
+// subscription window and its reset time before a separately billed route can run.
+func rejectedSubscriptionWindow(headers *fasthttp.ResponseHeader) bool {
+	if string(headers.Peek("anthropic-ratelimit-unified-status")) != "rejected" {
+		return false
+	}
+	switch string(headers.Peek("anthropic-ratelimit-unified-representative-claim")) {
+	case "5h", "7d", "7d_opus", "7d_sonnet", "five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet":
+		reset, err := strconv.ParseInt(string(headers.Peek("anthropic-ratelimit-unified-reset")), 10, 64)
+		return err == nil && reset > time.Now().Unix()
+	default:
+		return false
+	}
 }
 
 // upstreamErrorCode returns the optional error.code an Anthropic-compatible provider may add to

@@ -1928,6 +1928,11 @@ func setPassthroughHeaders(ctx context.Context, req *fasthttp.Request, provider 
 			}
 		}
 	}
+	if subscription, _ := ctx.Value(schemas.BifrostContextKeyClaudeCodeSubscription).(bool); subscription {
+		// Provider and request extra headers are applied first. Leave only
+		// the user's subscription credential on the native primary call.
+		req.Header.Del("X-Api-Key")
+	}
 }
 
 // StripCallerAuthForInsecureURL removes a forwarded caller Authorization header from
