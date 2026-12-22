@@ -159,7 +159,12 @@ Add a conditional [model router](/features/routers) to `config.json`, scoped to 
       "id": "claude-code-company-fallback",
       "name": "Claude Code company fallback",
       "mode": "conditional",
-      "routing": { "scope": "virtual_key", "scope_id": "developer-vk-id", "priority": 0 },
+      "routing": {
+        "scope": "virtual_key",
+        "scope_id": "developer-vk-id",
+        "cel_expression": "provider == \"anthropic\"",
+        "priority": 0
+      },
       "targets": [
         {
           "provider": "anthropic",
@@ -183,6 +188,8 @@ Use `key_id` in place of `provider_key_name` when configuring the router through
 On signed-in native Messages requests, Bifrost ignores caller-defined and inferred fallbacks so they cannot charge a provider key. Only the entries explicitly enabled for subscription exhaustion can start a paid chain.
 
 Each paid attempt uses the pinned gateway credential and goes through the same virtual key's access and budget checks. Bifrost records its usage and cost on the serving API route. The subscription token and the subscription request's native headers and raw body stay on the first attempt.
+
+The virtual key's dollar budget counts successful subscription and API usage at catalog rates. To limit API spending separately, dedicate a model to the paid route and give that model its own budget within the virtual key. Using the same model on both routes combines their usage. A request already in progress can take settled usage over the limit.
 
 ## Dynamic credentials with apiKeyHelper
 

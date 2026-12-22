@@ -57,8 +57,9 @@ const PHRASES = { simple_keywords: ["TIER=SIMPLE"], medium_keywords: ["TIER=MEDI
 // --------------------------------------------------------------------------- //
 
 // A run-scoped name for a scenario's provider, router, key, virtual key, team or customer.
-const nameSeg = (sid, ref) => `${PREFIX}${sid}-${ref}-{{run_id}}`;
-const jsName = (sid, ref) => `'${PREFIX}${sid}-${ref}-' + pm.variables.get('run_id')`;
+// Claude Code uses the built-in Anthropic integration, which requires the canonical provider name.
+const nameSeg = (sid, ref) => ref === "anthropic" ? ref : `${PREFIX}${sid}-${ref}-{{run_id}}`;
+const jsName = (sid, ref) => ref === "anthropic" ? jsLiteral(ref) : `'${PREFIX}${sid}-${ref}-' + pm.variables.get('run_id')`;
 // The value of the x-mr-case header a scenario's routers read.
 const gateValue = (sid) => `${sid}-{{run_id}}`;
 // The fixture model "upstream-<kind>~<sid>-<tag>".
@@ -172,6 +173,7 @@ function fallbackBody(sid, f) {
   if (f.providerRef) out.provider = nameSeg(sid, f.providerRef);
   if (f.model) out.model = f.model;
   if (f.keyRef) out.key_id = f.keyRef === "unknown" ? `${PREFIX}${sid}-unknown-key-{{run_id}}` : nameSeg(sid, f.keyRef);
+  if (f.onSubscriptionExhausted) out.on_claude_code_subscription_exhausted = true;
   return out;
 }
 
@@ -310,7 +312,10 @@ function expandScenario(sc) {
     const text = step.text || "hello";
     let path;
     let body;
-    if (endpoint === "responses") {
+    if (endpoint === "messages") {
+      path = ["anthropic", "v1", "messages"];
+      body = { model: step.model, messages: [{ role: "user", content: text }], max_tokens: 32 };
+    } else if (endpoint === "responses") {
       path = ["v1", "responses"];
       body = { model: step.model, input: text };
     } else if (endpoint === "embeddings") {
@@ -458,7 +463,7 @@ function expandScenario(sc) {
         if (!step.readd) created.providers.push(step.ref);
         mutation(`create provider ${step.ref}`, "POST", ["api", "providers"], {
           provider: nameSeg(sid, step.ref),
-          custom_provider_config: { base_provider_type: "openai" },
+          ...(step.ref === "anthropic" ? {} : { custom_provider_config: { base_provider_type: "openai" } }),
           network_config: { base_url: "{{fixture_url}}" },
         });
         // A key is named "<provider>-<key>", which is how targets, fallbacks and pins refer to it.
@@ -1140,6 +1145,33 @@ const SCENARIOS = [
       { type: "send", model: h.route("a", h.m("ok", "a")), fallbacks: [`d/${h.m("ok", "d")}`], expect: { provider: "d", fallback: true }, label: "now the caller's fallback serves" },
       { type: "cleanup" },
     ]),
+
+  scenario("subscription-limit", "Claude Code subscription exhaustion and a pinned API fallback",
+    "Only a signed-in request reaching its plan limit can use the operator's opt-in API key. Removing the target takes effect on the next request.",
+    (h) => {
+      const model = h.m("claude", "window");
+      const headers = { "user-agent": "claude-cli/2.1.0", "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20", authorization: "Bearer sk-ant-oat01-fixture" };
+      const send = { type: "send", endpoint: "messages", vkRef: "vk", headers, model };
+      const targets = [h.target("anthropic")];
+      const fallback = { providerRef: "anthropic", keyRef: "anthropic-k1", onSubscriptionExhausted: true };
+      return [
+        { type: "provider", ref: "anthropic", keys: ["k1", "k2"] },
+        { type: "vk", ref: "vk", providers: [{ ref: "anthropic" }] },
+        { type: "router", ref: "r", scope: "virtual_key", scopeRef: "vk", cel: h.gate(), priority: 10, targets },
+        { ...send, expect: { status: 429 }, label: "the default preserves the subscription limit" },
+        { type: "targets", ref: "r", targets, fallbacks: [fallback], label: "enable the pinned API fallback" },
+        { ...send, model: h.m("claude", "burst"), expect: { status: 429 }, label: "temporary throttling does not switch billing" },
+        { ...send, expect: { keyRef: "anthropic-k1", provider: "anthropic" }, label: "subscription exhaustion switches to the pinned API key" },
+        { type: "fallbackLog", expect: { provider: "anthropic" } },
+        { type: "targets", ref: "r", targets, fallbacks: [
+          { ...fallback, model: h.m("claude", "unavailable") },
+          { ...fallback, keyRef: "anthropic-k2" },
+        ], label: "configure two paid attempts" },
+        { ...send, expect: { keyRef: "anthropic-k2", provider: "anthropic" }, label: "an unavailable first API route falls through to the second key" },
+        { type: "targets", ref: "r", targets, label: "remove the paid fallback" },
+        { ...send, expect: { status: 429 }, label: "the next request remains on the subscription" },
+      ];
+    }),
 
   scenario("fallback-forms", "Router fallbacks: the string form, a provider-only fallback and a key-pinned fallback",
     "A fallback names a provider and model as a string, a provider alone (which keeps the requested model), or an object that pins one of the provider's keys.",
